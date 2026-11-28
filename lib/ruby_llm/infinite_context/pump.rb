@@ -47,6 +47,22 @@ module RubyLLM
         out
       end
 
+      # The nodes of `tree` a pump pass would start now, up to `slots`, in
+      # ready_nodes order: built nodes, the entry count and the first unbuilt
+      # line of the saved COMPACT_VIEW_BUDGET view, read under the tree's
+      # view lock. `busy` is a set of [level, i] already being built. The
+      # Runner uses this for each pass. Calls no model. (0.3.2)
+      def self.startable(tree, busy = Set.new, slots: JOBS)
+        tree.with_view_lock do
+          sizes = tree.node_sizes
+          built = sizes.keys.to_set
+          total = tree.entry_count
+          view = tree.view(COMPACT_VIEW_BUDGET)
+          first = Fold.new(parts: view.parts) { |l, i| sizes[[l, i]] }.first_unbuilt(total)
+          ready_nodes(total:, first:, built:, busy:, slots:)
+        end
+      end
+
       # Runs a worker thread's body inside the Rails executor when a Rails
       # app is running, else plain.
       def self.wrap_thread(&block)
@@ -243,16 +259,7 @@ module RubyLLM
           held
         end
 
-        def startable(busy)
-          @tree.with_view_lock do
-            sizes = @tree.node_sizes
-            built = sizes.keys.to_set
-            total = @tree.entry_count
-            view = @tree.view(COMPACT_VIEW_BUDGET)
-            first = Fold.new(parts: view.parts) { |l, i| sizes[[l, i]] }.first_unbuilt(total)
-            Pump.ready_nodes(total:, first:, built:, busy:, slots: @jobs)
-          end
-        end
+        def startable(busy) = Pump.startable(@tree, busy, slots: @jobs)
 
         def run_pass(nodes)
           done = Queue.new

@@ -69,34 +69,84 @@ module RubyLLM
         text = entry.text.to_s
         return [flat(text), 0] if TreeMath.bytes(text) <= NODE
 
-        ask(@store.context_before(i, budget: COMPACT_VIEW_BUDGET),
-          self.class.compress_prompt(entry.kind, text, call: @store.paired_call(i)&.text))
+        ask(compress_messages(i, entry, text))
       end
 
       def merge(level, i)
-        a = @store.node_text(level - 1, 2 * i) or raise Error, "child #{TreeMath.label(level - 1, 2 * i)} not built"
-        b = @store.node_text(level - 1, 2 * i + 1) or raise Error, "child #{TreeMath.label(level - 1, 2 * i + 1)} not built"
+        a, b = children(level, i)
         joined = "#{a}\n#{b}"
         return [joined, 0] if TreeMath.bytes(joined) <= NODE
 
-        ask(@store.context_before(TreeMath.first(level, i), budget: COMPACT_VIEW_BUDGET),
-          self.class.merge_prompt(a, b))
+        ask(merge_messages(level, i, a, b))
+      end
+
+      # The messages the first model call for node (0, i) sends, in order:
+      # { role: "system", content: COMPACT_SYSTEM }, then the context lines
+      # in <chat> tags as a { role: "user" } message (left out when there
+      # are none), then the step as the last { role: "user" } message. Nil
+      # when the entry fits in NODE bytes (it is its own node, no call).
+      # Calls no model. Later tries (an over-long reply) add the reply and
+      # the cut feedback in the same chat. (0.3.2)
+      def compress_request(i)
+        entry = @store.entry(i)
+        text = entry.text.to_s
+        return nil if TreeMath.bytes(text) <= NODE
+
+        compress_messages(i, entry, text)
+      end
+
+      # As compress_request, for the merge of node (level, i) from its two
+      # children. Nil when the joined children fit in NODE bytes. Raises
+      # Error when a child is not built. Calls no model. (0.3.2)
+      def merge_request(level, i)
+        a, b = children(level, i)
+        return nil if TreeMath.bytes("#{a}\n#{b}") <= NODE
+
+        merge_messages(level, i, a, b)
       end
 
       private
+
+      def compress_messages(i, entry, text)
+        messages(@store.context_before(i, budget: COMPACT_VIEW_BUDGET),
+          self.class.compress_prompt(entry.kind, text, call: @store.paired_call(i)&.text))
+      end
+
+      def merge_messages(level, i, a, b)
+        messages(@store.context_before(TreeMath.first(level, i), budget: COMPACT_VIEW_BUDGET),
+          self.class.merge_prompt(a, b))
+      end
+
+      def children(level, i)
+        a = @store.node_text(level - 1, 2 * i) or raise Error, "child #{TreeMath.label(level - 1, 2 * i)} not built"
+        b = @store.node_text(level - 1, 2 * i + 1) or raise Error, "child #{TreeMath.label(level - 1, 2 * i + 1)} not built"
+        [a, b]
+      end
+
+      # The request rule, in one place: instructions, the context staged
+      # without a request, then the step.
+      def messages(context, step)
+        out = [{role: "system", content: Prompts::COMPACT_SYSTEM}]
+        out << {role: "user", content: render_context(context)} if context && !context.empty?
+        out << {role: "user", content: step}
+        out
+      end
 
       def render_context(lines)
         "<chat>\n#{Array(lines).join("\n")}\n</chat>"
       end
 
-      def ask(context, step)
+      # Sends `messages` (see #messages): the system message as the chat's
+      # instructions, the middle ones staged, the last one as the request.
+      def ask(messages)
+        system, *staged, step = messages
         chat = ChatOptions.check!(@chat_factory.call, "compactor")
-        chat = chat.with_instructions(Prompts::COMPACT_SYSTEM) if chat.respond_to?(:with_instructions)
+        chat = chat.with_instructions(system[:content]) if chat.respond_to?(:with_instructions)
         # The view lines so far are staged WITHOUT a request (ask_later): they
         # ride along with the step in the one request that `ask` makes. A
         # plain `ask` here would be a second, wasted, paid request.
-        chat.ask_later(render_context(context)) if context && !context.empty?
-        reply = chat.ask(step)
+        staged.each { |message| chat.ask_later(message[:content]) }
+        reply = chat.ask(step[:content])
         tries = []
         loop do
           line = reply.content.to_s.strip

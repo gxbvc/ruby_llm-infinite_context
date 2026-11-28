@@ -17,7 +17,8 @@ of that pair in the same turn (and the reverse). Zoom counters now land on the l
 0.2.3 fixes a view that could be larger than its budget (26% over in one app; see "How it
 works", Views) and adds two hooks to `Pump::Runner` (see "Threads"). 0.3.0 adds an opt-in
 `search` tool that finds messages by their words and returns ids and dates, never text (see
-"Search").
+"Search"). 0.3.2 makes public the view, request and pump steps that host apps copied (see
+"Public API").
 The gem has been tested
 end to end on three
 real models: DeepSeek V4.1 Flash (11 of 12 questions right, 33 zooms), Claude Haiku 4.5
@@ -369,6 +370,24 @@ wait on each other forever, and the pass times out. The gem loads RubyLLM before
 worker starts. If you pass your own `builder:` or `chat_options:`, load their classes first:
 call `Rails.application.eager_load!` at the start of the task, or set
 `config.rake_eager_load = true`.
+
+### Public API
+
+These names stay stable within 0.x patch releases; a change gets a CHANGELOG line, and
+`test/public_api_test.rb` checks that each one exists, is public and keeps its parameters.
+Anything else (private methods such as `Tree#refit`) can change in any release.
+
+- `TreeMath.label`, `first`, `last`, `flat`, `bytes`
+- `Fold.new`, `Fold.from_scratch`, `Fold#fit`, `Fold#first_unbuilt`
+- `Search.words`, `Search.before_id`
+- `Tree.for`, `Tree#shown_view`, `Tree#peek_view` (the same view, nothing saved),
+  `Tree#context_before`
+- `Pump.ready_nodes`, `Pump.startable`, `Pump.waiting`, `Pump.wrap_thread`
+- `Compactor.merge_prompt`, `Compactor.compress_prompt`, `Compactor#compress_request`,
+  `Compactor#merge_request` (the messages a node's model call sends, without the call)
+- `Tools.for_turn`, `Tools::ZoomTool`, `ReadTool`, `DateTool`, `SearchTool`
+- `Prompts::VIEW_GUIDE`, `Prompts::COMPACT_SYSTEM`, `ChatOptions.check!`
+- `NODE`, `COMPACT_VIEW_BUDGET`, `BYTES_PER_TOKEN`, `PLACEHOLDER`
 
 ## How it works
 

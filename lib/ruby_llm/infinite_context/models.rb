@@ -92,9 +92,19 @@ module RubyLLM
       def shown_view(budget = DEFAULT_VIEW_BUDGET, logger: nil)
         InfiniteContext.check_view_budget!(budget)
         record, sizes = view_and_sizes(budget)
-        total = record.message_count
-        parts = Fold.new(parts: record.parts, budget: budget, &sizes).fit(total, force: true).parts
-        within_budget(parts, total, budget, logger, hint: true)
+        shown_from(record.parts, record.message_count, budget, sizes, logger)
+      end
+
+      # The Shown that shown_view(budget) would return now, with nothing
+      # saved: no view row is created or updated and the fold's batch state
+      # does not change. For readers that must not write (a cache warmer, a
+      # probe). The same steps as shown_view, on the saved row as it is (or
+      # an empty unsaved one), so the two return the same lines. (0.3.2)
+      def peek_view(budget = DEFAULT_VIEW_BUDGET, logger: nil)
+        InfiniteContext.check_view_budget!(budget)
+        record = views.find_by(budget: budget) || View.new(budget:, parts: [], message_count: 0)
+        total, sizes, parts, _merging = fitted(record, budget)
+        shown_from(parts, total, budget, sizes, logger)
       end
 
       # The view's rendered lines, oldest first: "id+n|text". A short entry
@@ -151,17 +161,13 @@ module RubyLLM
       def view_and_sizes(budget)
         record = views.find_by(budget: budget)
         if record
-          total = entry_count
-          sizes = line_sizes(record.parts, record.message_count, total)
-          parts, merging = refit(record, budget, total, sizes)
+          total, sizes, parts, merging = fitted(record, budget)
           return [record, sizes] if total == record.message_count && parts == record.parts &&
             (merging == saved_merging(record) || !record.has_attribute?(:merging))
         end
         with_view_lock do
           record = views.find_by(budget: budget) || views.create!(budget:, parts: [], message_count: 0)
-          total = entry_count
-          sizes = line_sizes(record.parts, record.message_count, total)
-          parts, merging = refit(record, budget, total, sizes)
+          total, sizes, parts, merging = fitted(record, budget)
           changes = {}
           changes[:parts] = parts if parts != record.parts
           changes[:message_count] = total if total != record.message_count
@@ -175,6 +181,24 @@ module RubyLLM
       # merging column: its views read as "not merging" (see
       # Schema.add_merging).
       def saved_merging(record) = record.has_attribute?(:merging) ? record.merging : false
+
+      # The saved view `record` brought up to the current log, without
+      # saving: [total, sizes, parts, merging]. Shared by view_and_sizes and
+      # peek_view.
+      def fitted(record, budget)
+        total = entry_count
+        sizes = line_sizes(record.parts, record.message_count, total)
+        parts, merging = refit(record, budget, total, sizes)
+        [total, sizes, parts, merging]
+      end
+
+      # The Shown for fitted `parts` covering `total` entries: the forced
+      # fit for rendering (never saved), then the last guard. Shared by
+      # shown_view and peek_view.
+      def shown_from(parts, total, budget, sizes, logger)
+        parts = Fold.new(parts: parts, budget: budget, &sizes).fit(total, force: true).parts
+        within_budget(parts, total, budget, logger, hint: true)
+      end
 
       # The saved parts, folded forward to `total` entries and fitted again:
       # [parts, merging].

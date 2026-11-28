@@ -4,6 +4,34 @@ All notable changes to this gem. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the gem follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [0.3.2] - 2026-11-28
+
+Public methods for what host apps copied from private code. No change for existing callers.
+
+### Added
+
+- `Tree#peek_view(budget = DEFAULT_VIEW_BUDGET, logger: nil)`: the Shown that `shown_view(budget)`
+  would return now, with nothing saved (no view row created or updated, no batch state changed).
+  It replaces calls to the private `line_sizes`, `refit` and `within_budget`. `shown_view` and
+  `peek_view` share the same private steps, so they cannot drift.
+- `Compactor#compress_request(i)` and `Compactor#merge_request(level, i)`: the messages the first
+  model call for that node sends, as `[{role: "system", content: COMPACT_SYSTEM}, {role: "user",
+  content: "<chat>...</chat>"}, {role: "user", content: step}]` (the context message is left out
+  when there is no context). Nil when the node needs no call. No model call. `compress` and
+  `merge` send exactly these messages.
+- `Pump.startable(tree, busy = Set.new, slots: JOBS)`: the nodes a pump pass would start now.
+  `Pump::Runner` uses it.
+- `test/public_api_test.rb` pins the public API that host apps call (names, visibility,
+  parameters). See "Public API" in the README.
+
+### Changed in 0.3.1 (missing from its release notes)
+
+- 0.3.1 changed the return value of the private `Tree#refit(record, budget, total, sizes)` (models.rb)
+  from the parts to `[parts, merging]`. It is not public API, but host code that calls it directly must
+  take both values. Use `Tree#peek_view` instead.
+
 ## [0.3.1] - 2026-11-27
 
 ### Migration for existing installs
