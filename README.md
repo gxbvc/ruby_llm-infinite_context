@@ -98,8 +98,12 @@ memory = RubyLLM::InfiniteContext.attach(
 ```
 
 The options are the ones `RubyLLM.chat` takes to pick the wire: `provider:`, `protocol:`,
-`assume_model_exists:` and `context:`. An unknown key raises, so a typo such as `protcol:`
-cannot quietly pick the wrong API. The same `chat_options:` is accepted by
+`assume_model_exists:` and `context:`. Four more tune the built chat: `thinking:` (`false`,
+`true`, or a Hash of `effort:`, `budget:`, `display:`), `reasoning_effort:` (`:none`,
+`:low`, ...), `max_output_tokens:` and `temperature:`. Open-weight compactors on Fireworks
+think with no limit unless told otherwise, so give them a limit, for example
+`wire.merge(reasoning_effort: :none, max_output_tokens: 2_048)`. An unknown key raises, so
+a typo such as `protcol:` cannot quietly pick the wrong API. The same `chat_options:` is accepted by
 `Compactor.new`, `BatchImport.new` and `Pump::Runner.new`. If you pass a ready `Chat` (or a
 lambda that returns one), you build it yourself:
 `RubyLLM.chat(model: ..., provider: :openai, protocol: :chat_completions, ...)`; only the

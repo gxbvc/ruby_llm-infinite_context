@@ -64,9 +64,15 @@ module RubyLLM
       # out, the leading line changes as more go, so no block gets a mark
       # (all blocks are still sent, in order).
       def self.shown_blocks(shown, total:, sizes:, previous_mark: [], budget: DEFAULT_VIEW_BUDGET, **options)
-        return blocks(shown.lines, Plan.new(cuts: [], mark: nil)) if shown.left_out.positive?
+        blocks(shown.lines, shown_plan(shown, total:, sizes:, previous_mark:, budget:, **options))
+      end
 
-        blocks(shown.lines, plan(parts: shown.parts, total:, sizes:, previous_mark:, budget:, **options))
+      # The Plan behind shown_blocks. `shown.parts.first(plan.mark)` is the
+      # previous_mark for the next turn (none when plan.mark is nil).
+      def self.shown_plan(shown, total:, sizes:, previous_mark: [], budget: DEFAULT_VIEW_BUDGET, **options)
+        return Plan.new(cuts: [], mark: nil) if shown.left_out.positive?
+
+        plan(parts: shown.parts, total:, sizes:, previous_mark:, budget:, **options)
       end
 
       # The view as text blocks: "<chat>\n" opens the first block, every line

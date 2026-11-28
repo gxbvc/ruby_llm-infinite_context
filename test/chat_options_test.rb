@@ -52,6 +52,40 @@ module RubyLLM
         assert_equal({}, ChatOptions.normalize(nil))
       end
 
+      # IC1: only the four build keys were accepted, so a compactor could not
+      # turn thinking off or cap its output.
+      def test_tuning_options_reach_the_compactor_request
+        tree = long_tree("co-tuning")
+        options = @completions.merge(reasoning_effort: :none, max_output_tokens: 2_048, temperature: 0.2)
+        text, = Compactor.new(tree, model: MODEL, chat_options: options).build(0, 0)
+        assert_equal "a short summary line", text
+        body = FakeNetwork.calls.first[:body]
+        assert_equal "none", body["reasoning_effort"]
+        assert_equal 2_048, body["max_completion_tokens"] || body["max_tokens"]
+        assert_in_delta 0.2, body["temperature"]
+      end
+
+      def test_thinking_options_set_the_chat
+        chat = ChatOptions.build(MODEL, @completions.merge(thinking: {effort: :low, budget: 512}))
+        assert_equal({effort: :low, budget: 512}, chat.thinking.slice(:effort, :budget))
+        chat = ChatOptions.build(MODEL, @completions.merge(thinking: {budget: 256}, reasoning_effort: :high))
+        assert_equal({effort: :high, budget: 256}, chat.thinking.slice(:effort, :budget))
+        InfiniteContext.compactor_chat_options = @completions.merge(thinking: false, max_output_tokens: 100)
+        assert_equal 100, InfiniteContext.compactor_chat_options[:max_output_tokens]
+      end
+
+      def test_bad_tuning_values_are_refused
+        [
+          {thinking: "yes"}, {thinking: {efort: :low}}, {thinking: {budget: nil}},
+          {reasoning_effort: 1}, {thinking: false, reasoning_effort: :low},
+          {thinking: {effort: :low}, reasoning_effort: :high},
+          {max_output_tokens: 0}, {max_output_tokens: "2048"}, {temperature: "hot"}
+        ].each do |bad|
+          assert_raises(ArgumentError, bad.inspect) { ChatOptions.normalize(bad) }
+        end
+        assert_raises(ArgumentError) { ChatOptions.normalize(configure_chat: -> {}) }
+      end
+
       # -- the default, pinned so the README claim stays true -------------------
 
       def test_without_protocol_the_openai_provider_posts_to_responses

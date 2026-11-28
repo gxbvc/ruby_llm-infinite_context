@@ -153,27 +153,39 @@ module RubyLLM
         if record
           total = entry_count
           sizes = line_sizes(record.parts, record.message_count, total)
-          parts = refit(record, budget, total, sizes)
-          return [record, sizes] if total == record.message_count && parts == record.parts
+          parts, merging = refit(record, budget, total, sizes)
+          return [record, sizes] if total == record.message_count && parts == record.parts &&
+            (merging == saved_merging(record) || !record.has_attribute?(:merging))
         end
         with_view_lock do
           record = views.find_by(budget: budget) || views.create!(budget:, parts: [], message_count: 0)
           total = entry_count
           sizes = line_sizes(record.parts, record.message_count, total)
-          parts = refit(record, budget, total, sizes)
-          record.update!(parts:, message_count: total) if total != record.message_count || parts != record.parts
+          parts, merging = refit(record, budget, total, sizes)
+          changes = {}
+          changes[:parts] = parts if parts != record.parts
+          changes[:message_count] = total if total != record.message_count
+          changes[:merging] = merging if merging != saved_merging(record) && record.has_attribute?(:merging)
+          record.update!(changes) unless changes.empty?
           [record, sizes]
         end
       end
 
-      # The saved parts, folded forward to `total` entries and fitted again.
+      # The saved batch flag (see Fold). A table made before 0.3.1 has no
+      # merging column: its views read as "not merging" (see
+      # Schema.add_merging).
+      def saved_merging(record) = record.has_attribute?(:merging) ? record.merging : false
+
+      # The saved parts, folded forward to `total` entries and fitted again:
+      # [parts, merging].
       def refit(record, budget, total, sizes)
-        fold = Fold.new(parts: record.parts, budget: budget, &sizes)
+        fold = Fold.new(parts: record.parts, budget: budget, merging: saved_merging(record), &sizes)
         record.message_count.upto(total - 1) do |i|
           fold.append(i)
           fold.fit(i + 1)
         end
-        fold.fit(total).parts
+        fold.fit(total)
+        [fold.parts, fold.merging?]
       end
 
       # The size of the text each view line shows (see line_text), or nil

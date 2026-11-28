@@ -131,6 +131,20 @@ module RubyLLM
         assert_equal 0, tries
       end
 
+      # IC6: the merge read context_before(last(level, i)), so the stretch it
+      # merges came back as prior context. Only lines before it may.
+      def test_a_merge_context_ends_before_the_stretch_it_merges
+        tree = build_tree
+        tree.store_node!(1, 2, "a" * 600, tries: 1)
+        tree.store_node!(1, 3, "b" * 600, tries: 1)
+        factory, chats = fake_chat(["merged"])
+        Compactor.new(store(tree), model: "m", chat_factory: factory).build(2, 1) # messages 4..7
+        context = chats.first.staged.join
+        assert_includes context, "0+1|message 0"
+        assert_includes context, "3+1|message 3"
+        (4..7).each { |i| refute_includes context, "message #{i}", "message #{i} is being merged" }
+      end
+
       def test_merge_of_long_children_calls_the_model
         tree = build_tree
         tree.store_node!(0, 0, "a" * 600, tries: 1)

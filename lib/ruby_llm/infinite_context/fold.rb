@@ -11,6 +11,14 @@ module RubyLLM
     # stretches therefore sit in coarser and coarser lines, which gives the
     # view its sawtooth shape.
     #
+    # Two limits (as in the Rust crate's fold.rs): the budget is the HIGH
+    # limit and `low` (default budget / 2) the low one. Each new message
+    # appends its line and nothing else changes, until the view passes the
+    # high limit. Then one batch merges the most due pairs down to the low
+    # limit. If not enough parents are built yet, the batch stays open
+    # (`merging`) and goes on at the next message. Between batches the old
+    # view is a prefix of the new one, so a provider's prompt cache keeps it.
+    #
     # `size_of.call(level, i)` returns the bytes of the text the part's line
     # shows, or nil when the node is not built. An unbuilt part counts its
     # placeholder.
@@ -31,16 +39,26 @@ module RubyLLM
 
       attr_reader :parts
 
-      def initialize(parts: [], budget: DEFAULT_VIEW_BUDGET, recall: nil, &size_of)
+      # A batch is open: merge down to the low limit as parents get built.
+      def merging? = @merging
+
+      # The low limit for a budget (the high limit): half of it.
+      def self.low_limit(budget) = budget / 2
+
+      # `low` above `budget` is taken as `budget`. `merging` is the saved
+      # batch flag.
+      def initialize(parts: [], budget: DEFAULT_VIEW_BUDGET, low: nil, merging: false, recall: nil, &size_of)
         @parts = parts.map { |l, i| [l, i] }
         @budget = budget
+        @low = [low || self.class.low_limit(budget), budget].min
+        @merging = merging ? true : false
         @recall = recall unless recall && recall.empty?
         @size_of = size_of
       end
 
       # At load: fold again from message 0 (append + fit for every message).
-      def self.from_scratch(total, budget: DEFAULT_VIEW_BUDGET, recall: nil, &size_of)
-        fold = new(budget:, recall:, &size_of)
+      def self.from_scratch(total, budget: DEFAULT_VIEW_BUDGET, low: nil, recall: nil, &size_of)
+        fold = new(budget:, low:, recall:, &size_of)
         total.times do |i|
           fold.append(i)
           fold.fit(i + 1)
@@ -60,25 +78,37 @@ module RubyLLM
       # one byte more than the rendered text when there are lines).
       def size = FRAME + @parts.sum { |l, i| bytes(l, i) }
 
-      # Merges until the view fits the budget. Only pairs whose parent is
-      # built merge. With `force: true`, when no such pair is left and the
-      # view is still over budget, the most due aligned pair merges anyway:
-      # its line shows the placeholder (the agent can zoom it) until the
-      # pump builds the parent. A forced fold is for rendering only; do not
-      # save its parts (the pump reads saved views and builds a parent only
-      # after the lines before it are built).
+      # The batch rule. Over the high limit, a batch opens; while it is open
+      # and the view is over the low limit, the most due pair whose parent
+      # is built merges. With no such pair the batch stays open for the next
+      # call. At or under the low limit it closes.
+      #
+      # With `force: true` (rendering only): no batch; while the view is
+      # over the HIGH limit, the most due pair merges, a pair whose parent
+      # is built first, else any aligned pair: its line shows the
+      # placeholder (the agent can zoom it) until the pump builds the
+      # parent. Do not save a forced fold's parts (the pump reads saved
+      # views and builds a parent only after the lines before it are built).
       def fit(total, force: false)
         size = self.size
-        while size > @budget
+        if force
+          while size > @budget
+            best = most_due(total, built_only: true) || most_due(total, built_only: false)
+            break unless best
+
+            size = merge(best, size)
+          end
+          return self
+        end
+
+        @merging = true if size > @budget
+        while @merging && size > @low
           best = most_due(total, built_only: true)
-          best ||= most_due(total, built_only: false) if force
           break unless best # wait until a parent is built
 
-          a, b = @parts[best], @parts[best + 1]
-          parent = [a[0] + 1, a[1] / 2]
-          size += bytes(*parent) - bytes(*a) - bytes(*b)
-          @parts[best, 2] = [parent]
+          size = merge(best, size)
         end
+        @merging = false if size <= @low
         self
       end
 
@@ -90,7 +120,19 @@ module RubyLLM
 
       private
 
+      def merge(k, size)
+        a, b = @parts[k], @parts[k + 1]
+        parent = [a[0] + 1, a[1] / 2]
+        size += bytes(*parent) - bytes(*a) - bytes(*b)
+        @parts[k, 2] = [parent]
+        size
+      end
+
       # Index of the first part of the most due aligned pair, or nil.
+      # Due = (total - last message of the pair) / 2^level: how long ago the
+      # pair ended, in its own line size (TreeMath.last is one past the
+      # pair's last message). The first strict maximum wins (equal pairs:
+      # oldest first).
       def most_due(total, built_only:)
         best = nil
         best_due = nil
@@ -98,7 +140,7 @@ module RubyLLM
           next unless a[0] == b[0] && a[1].even? && b[1] == a[1] + 1
           next if built_only && !built?(a[0] + 1, a[1] / 2)
 
-          due = Rational(total - TreeMath.first(*a), 1 << (a[0] + 2)) # age rule
+          due = Rational(total + 1 - TreeMath.last(*b), 1 << a[0]) # age rule
           due /= @recall.slowdown(TreeMath.first(*a), TreeMath.last(*b), total) if @recall
           if best.nil? || due > best_due
             best = k

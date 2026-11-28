@@ -4,7 +4,54 @@ All notable changes to this gem. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the gem follows
 [Semantic Versioning](https://semver.org/).
 
-## [0.3.0] - not yet released
+## [0.3.1] - 2026-11-27
+
+### Migration for existing installs
+
+Add the `ric_views.merging` boolean column in a new Rails migration:
+
+```ruby
+def change
+  RubyLLM::InfiniteContext::Schema.add_merging(self)
+end
+```
+
+Run the migration and restart the app. The column is non-null with a default of
+`false`. Fresh installs include it automatically. Until the migration runs, views
+still work, but an unfinished merge batch resumes only after the view passes its
+budget again. With the column, the batch can resume below that budget and finish
+at half the budget.
+
+### Added
+
+- Chat options to tune the chats the gem builds (audit of Nov 27, IC1): `thinking:` (`false`,
+  `true`, or a Hash of `effort:`, `budget:`, `display:`), `reasoning_effort:`,
+  `max_output_tokens:` and `temperature:`, in `chat_options:`, `compactor_options:` and
+  `InfiniteContext.compactor_chat_options`. Before, only the four build keys were accepted,
+  so a Fireworks open-weight compactor thought with no limit for every summary line. Unknown
+  keys and values of the wrong kind still raise.
+
+### Fixed
+
+- The prompt cache broke on every turn once the view was full (audit of Nov 27, IC2). Ported
+  from the Rust crate's fold.rs:
+  - Sawtooth batching: the budget is the high limit and budget / 2 the low one. Each message
+    only appends its line until the view passes the high limit; then one batch merges down to
+    the low limit. A batch that waits for parents stays open (`Fold#merging?`), saved in the
+    new `ric_views.merging` column. Apps installed before 0.3.1 add it with a migration:
+    `def change = RubyLLM::InfiniteContext::Schema.add_merging(self)` (until then views read
+    as "not merging").
+  - `most_due` measures a pair from its end, `(T - last) / 2^level`, not from its first
+    message, so the newest lines fold first and the old prefix stays the same.
+  - `Manager#turn` renders the view before it logs the user's message, so the message is sent
+    once (as the prompt), not also as the view's last line.
+  - `Manager#turn` sends the view as `CacheMark` blocks with a cache breakpoint for Anthropic
+    chats (`Manager::CACHE_MARK_PROVIDERS`), and keeps the mark for the next turn. Other
+    providers get one instruction string, as before. New: `CacheMark.shown_plan`.
+- A merge sent the stretch it was merging back as its own prior context (audit of Nov 27, IC6):
+  `Compactor#merge` now reads the lines before `TreeMath.first(level, i)`, not `last`.
+
+## [0.3.0]
 
 ### Added
 

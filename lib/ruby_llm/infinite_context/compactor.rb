@@ -45,7 +45,8 @@ module RubyLLM
       end
 
       # chat_options: how the compactor's chats are built (provider:,
-      # protocol:, assume_model_exists:, context:; see ChatOptions). Defaults
+      # protocol:, assume_model_exists:, context:, and thinking:,
+      # reasoning_effort:, max_output_tokens:, temperature:; see ChatOptions). Defaults
       # to InfiniteContext.compactor_chat_options, read at each call. For
       # Fireworks and other OpenAI-compatible services pass
       # `protocol: :chat_completions`: RubyLLM 2.1.1 defaults to the
@@ -78,7 +79,7 @@ module RubyLLM
         joined = "#{a}\n#{b}"
         return [joined, 0] if TreeMath.bytes(joined) <= NODE
 
-        ask(@store.context_before(TreeMath.last(level, i), budget: COMPACT_VIEW_BUDGET),
+        ask(@store.context_before(TreeMath.first(level, i), budget: COMPACT_VIEW_BUDGET),
           self.class.merge_prompt(a, b))
       end
 

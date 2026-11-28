@@ -10,9 +10,92 @@ module RubyLLM
         ->(l, i) { unbuilt.include?([l, i]) ? nil : 10 }
       end
 
-      def fold(total, budget:, unbuilt: [])
+      # One limit (low = high) by default: the merge ORDER tests.
+      def fold(total, budget:, unbuilt: [], low: budget)
         s = sizer(unbuilt:)
-        Fold.from_scratch(total, budget:) { |l, i| s.call(l, i) }
+        Fold.from_scratch(total, budget:, low:) { |l, i| s.call(l, i) }
+      end
+
+      # Taelin's rollback push (rollback_state_list.js, `life` always 0); the
+      # list is newest first, [keep bit, state]. The Rust crate's fold.rs
+      # tests the same.
+      def push(new, list, pos)
+        if pos == list.size
+          list << [false, new]
+        elsif !list[pos][0]
+          list[pos][0] = true
+        else
+          old = list[pos][1]
+          list[pos] = [false, new]
+          push(old, list, pos + 1)
+        end
+      end
+
+      # IC2: most_due measured from the pair's FIRST message, so it folded
+      # the oldest lines first and changed the view from byte 0.
+      def test_most_due_measures_from_the_end_of_the_pair_as_in_the_rust_crate
+        list = []
+        f = Fold.new(budget: 10**9, low: 10**9) { 10 }
+        0.upto(2_000) do |t|
+          push(t, list, 0)
+          f.append(t)
+          while f.parts.size > list.size
+            k = f.send(:most_due, t + 1, built_only: true)
+            f.send(:merge, k, f.size)
+          end
+          assert_equal list.map(&:last), f.parts.reverse.map { |l, i| TreeMath.first(l, i) }, "t=#{t}"
+        end
+        # The recipe's example: at T=10 with 0+4, 4+4, 8+1, 9+1 the rule
+        # merges 8-9 (measuring from the first message merged 0-7).
+        g = Fold.new(parts: [[2, 0], [2, 1], [0, 8], [0, 9]], budget: 1_000) { 10 }
+        assert_equal 2, g.send(:most_due, 10, built_only: true)
+      end
+
+      # IC2: one merge per message once full changed the view every turn.
+      def test_a_batch_merges_from_high_down_to_low_and_between_batches_the_view_only_appends
+        f = Fold.new(budget: 600) { 10 }
+        previous = []
+        batches = appends = 0
+        2_000.times do |i|
+          f.append(i).fit(i + 1)
+          assert_operator f.size, :<=, 600, "never over the high limit"
+          refute f.merging?, "every parent is built: a batch closes at once"
+          if f.parts.first(previous.size) == previous
+            appends += 1
+            assert_equal previous.size + 1, f.parts.size
+          else
+            batches += 1
+            assert_operator f.size, :<=, Fold.low_limit(600), "a batch ends at the low limit"
+          end
+          previous = f.parts.map(&:dup)
+        end
+        assert(batches > 10 && appends > 10 * batches, "batches #{batches}, appends #{appends}")
+      end
+
+      def test_an_open_batch_waits_for_parents_and_goes_on_at_the_next_message
+        parents = false
+        f = Fold.new(budget: 300) { |l, _| (l.zero? || parents) ? 10 : nil }
+        i = 0
+        while f.size <= 300
+          f.append(i).fit(i + 1)
+          i += 1
+        end
+        assert f.merging?, "over the high limit, nothing to merge: the batch stays open"
+        n = f.parts.size
+        parents = true
+        f.append(i).fit(i + 1)
+        refute f.merging?
+        assert_operator f.size, :<=, Fold.low_limit(300)
+        assert_operator f.parts.size, :<, n
+      end
+
+      def test_a_saved_merging_flag_goes_on_below_the_high_limit
+        zeros = (0...10).map { |i| [0, i] }
+        f = Fold.new(parts: zeros, budget: 1_000, low: 100, merging: true) { 10 }.fit(10)
+        refute f.merging?
+        assert_operator f.size, :<=, 100
+        g = Fold.new(parts: zeros, budget: 1_000, low: 100) { 10 }.fit(10)
+        assert_equal zeros, g.parts, "no batch open and under the high limit: nothing merges"
       end
 
       def assert_tiles(parts, total)
@@ -69,7 +152,7 @@ module RubyLLM
       # forced fit merges unbuilt parents (shown as placeholders) until it fits.
       def test_a_forced_fit_merges_pairs_whose_parent_is_not_built
         s = ->(l, i) { l.zero? ? 100 : nil }
-        plain = Fold.from_scratch(8, budget: 600) { |l, i| s.call(l, i) }
+        plain = Fold.from_scratch(8, budget: 600, low: 600) { |l, i| s.call(l, i) }
         assert_equal (0...8).map { |i| [0, i] }, plain.parts
         assert_operator plain.size, :>, 600
         forced = Fold.new(parts: plain.parts, budget: 600) { |l, i| s.call(l, i) }.fit(8, force: true)
@@ -114,7 +197,7 @@ module RubyLLM
         s = sizer
         live = Fold.new(budget: 200) { |l, i| s.call(l, i) }
         100.times { |i| live.append(i).fit(i + 1) }
-        assert_equal fold(100, budget: 200).parts, live.parts
+        assert_equal fold(100, budget: 200, low: nil).parts, live.parts
       end
 
       def test_first_unbuilt_finds_the_first_message_whose_view_line_is_not_built

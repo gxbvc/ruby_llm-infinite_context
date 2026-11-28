@@ -49,6 +49,7 @@ module RubyLLM
           t.integer :budget, null: false
           t.json :parts, null: false, default: []
           t.integer :message_count, null: false, default: 0
+          t.boolean :merging, null: false, default: false # 0.3.1: a fold batch is open
           t.timestamps
         end
         migrator.add_index :ric_views, [:tree_id, :budget], unique: true
@@ -66,6 +67,17 @@ module RubyLLM
         end
         migrator.add_index :ric_zoom_events, [:tree_id, :session]
         migrator.add_index :ric_zoom_events, [:tree_id, :level, :i]
+      end
+
+      # 0.3.1: the fold's batch flag on saved views. Apps installed before
+      # 0.3.1 add it with a migration:
+      #
+      #   def change = RubyLLM::InfiniteContext::Schema.add_merging(self)
+      #
+      # Until then views read as "not merging" (a batch that waits for
+      # parents then goes on only when the view passes the budget again).
+      def self.add_merging(migrator)
+        migrator.add_column :ric_views, :merging, :boolean, null: false, default: false
       end
 
       # For tests and for apps that manage their own schema (no migration

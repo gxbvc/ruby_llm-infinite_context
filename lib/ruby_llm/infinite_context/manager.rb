@@ -43,7 +43,9 @@ module RubyLLM
       # is the only memory between turns.
       #
       # chat_options: how a chat is built from a model NAME (provider:,
-      # protocol:, assume_model_exists:, context:). compactor_options: the
+      # protocol:, assume_model_exists:, context:, and the tuning keys
+      # thinking:, reasoning_effort:, max_output_tokens:, temperature:; see
+      # ChatOptions). compactor_options: the
       # same for the compactor's chats (default:
       # InfiniteContext.compactor_chat_options). RubyLLM 2.1.1 defaults the
       # OpenAI provider to the Responses API; for Fireworks and other
@@ -62,15 +64,17 @@ module RubyLLM
         new(tree, budget:, tokens:, pump:, logger:, compactor_options:, search:, search_mask:, search_cap:, &factory)
       end
 
-      # One turn: log the user's message, ask with the view as instructions,
-      # log the reply, pump. A fresh Turn guards and caps the zooms. The
-      # chat is built (and its protocol checked) before anything is logged.
+      # One turn: show the view as instructions, log the user's message, ask,
+      # log the reply, pump. The view is rendered before the message is
+      # logged, so the message goes once (as the prompt), not also as the
+      # view's last line. A fresh Turn guards and caps the zooms. The chat is
+      # built (and its protocol checked) before anything is logged.
       def turn(text)
         chat = ChatOptions.check!(@chat_factory.call, "turn")
-        tree.append(:user, text)
         turn = Turn.new
         shown = tree.shown_view(budget, logger: @logger)
-        chat.with_instructions("#{Prompts::VIEW_GUIDE}\n\n#{InfiniteContext.render_view(shown.lines)}")
+        instruct(chat, shown)
+        tree.append(:user, text)
         chat.with_tools(*Tools.for_turn(tree, turn, search: @search, search_mask: @search_mask,
           search_cap: @search_cap, view: shown.parts, logger: @logger))
         reply = chat.ask(text)
@@ -79,6 +83,37 @@ module RubyLLM
         end
         pump!
         reply
+      end
+
+      # Providers that take explicit cache breakpoints (CacheMark). Others
+      # (OpenAI, Fireworks) use implicit prefix caching, and some reject
+      # explicit breakpoints.
+      CACHE_MARK_PROVIDERS = %w[anthropic].freeze
+
+      # Whether this chat gets the view as CacheMark blocks.
+      def cache_marks?(chat)
+        provider = chat.respond_to?(:provider) ? chat.provider : nil
+        slug = provider.respond_to?(:slug) ? provider.slug : provider
+        CACHE_MARK_PROVIDERS.include?(slug.to_s)
+      end
+
+      # The view as instructions. For a provider with explicit cache
+      # breakpoints, the guide and every CacheMark block go as their own
+      # system blocks (joined, the same text), and the planned block ends
+      # the cached prefix. The mark is kept for the next turn's plan.
+      def instruct(chat, shown)
+        unless cache_marks?(chat)
+          chat.with_instructions("#{Prompts::VIEW_GUIDE}\n\n#{InfiniteContext.render_view(shown.lines)}")
+          return
+        end
+
+        plan = CacheMark.shown_plan(shown, total: tree.entry_count, sizes: tree.node_sizes,
+          previous_mark: @previous_mark || [], budget:)
+        chat.with_instructions("#{Prompts::VIEW_GUIDE}\n\n")
+        CacheMark.blocks(shown.lines, plan).each do |block|
+          chat.with_instructions(block.text, append: true, cache_until_here: block.mark)
+        end
+        @previous_mark = plan.mark ? shown.parts.first(plan.mark) : []
       end
 
       # The view inside <chat> tags; never more than `budget` bytes (see

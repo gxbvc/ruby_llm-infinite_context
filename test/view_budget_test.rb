@@ -278,6 +278,22 @@ module RubyLLM
         assert_equal 100, sizes.call(1, 26), "a parent the fit may merge into"
       end
 
+      # IC2: the saved view keeps the fold's batch flag, so a batch that
+      # waits for parents goes on when they are built, below the budget too.
+      def test_the_saved_view_keeps_an_open_batch
+        t = tree("saved-batch")
+        budget = 2_000
+        30.times { |i| t.append(:user, "s%02d " % i + "y" * 60) } # short: own lines, built
+        t.view(budget)
+        row = t.views.find_by(budget:)
+        assert row.merging, "over the high limit with no parent built: the batch stays open"
+        build_all!(t, 30, size: 20)
+        t.view(budget)
+        row.reload
+        refute row.merging
+        assert_operator rendered(t.view_lines(budget)), :<=, Fold.low_limit(budget)
+      end
+
       def test_cache_mark_blocks_for_a_shown_view
         t = tree
         40.times { |i| t.append(:user, "m%02d " % i + "s" * 60) }
@@ -331,6 +347,7 @@ module RubyLLM
 
           if rng.rand < 0.6 # a view saved before more nodes and entries arrive
             saved = t.view(budget).parts.map(&:dup)
+            saved_merging = t.views.find_by(budget:).merging
             assert_within budget, t.view_lines(budget), note
             more = rng.rand(0..30)
             add_entries(t, rng, total, more)
@@ -339,7 +356,7 @@ module RubyLLM
             # The fit reads only the recent nodes; a fit with every size
             # gives the same view.
             full = full_sizes(t)
-            expected = Fold.new(parts: saved, budget:) { |l, i| full[[l, i]] }
+            expected = Fold.new(parts: saved, budget:, merging: saved_merging) { |l, i| full[[l, i]] }
             (total - more).upto(total - 1) { |i| expected.append(i).fit(i + 1) }
             assert_equal expected.fit(total).parts, t.view(budget).parts, note
             assert_only_merged saved, t.view(budget).parts

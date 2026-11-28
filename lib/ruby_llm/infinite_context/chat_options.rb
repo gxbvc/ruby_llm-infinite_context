@@ -11,6 +11,21 @@ module RubyLLM
     #   assume_model_exists:  true
     #   context:              a RubyLLM context (its own keys and base URL)
     #
+    # and these, set on the chat after it is built (RubyLLM's with_* calls):
+    #
+    #   thinking:             false (off), true (the model's default), or a
+    #                         Hash of effort:, budget:, display: (with_thinking)
+    #   reasoning_effort:     :none, :low, :medium, :high, ... (with_thinking
+    #                         effort:; joins a thinking: Hash)
+    #   max_output_tokens:    a positive Integer (with_max_output_tokens)
+    #   temperature:          a Numeric (with_temperature)
+    #
+    # An open-weight compactor on Fireworks thinks with no limit unless
+    # told otherwise, for every short summary line, for example:
+    #
+    #   {provider: :openai, protocol: :chat_completions, assume_model_exists: true,
+    #    reasoning_effort: :none, max_output_tokens: 2_048}
+    #
     # RubyLLM 2.1.1 sends an OpenAI-provider chat to the Responses API
     # (POST {base}/responses) by default. Fireworks and most other
     # OpenAI-compatible services only offer chat completions, so pass
@@ -20,12 +35,18 @@ module RubyLLM
     # uses (see InfiniteContext.required_protocol=). Then a chat with any
     # other protocol, or none, raises ProtocolError before a request.
     module ChatOptions
-      KEYS = %i[provider protocol assume_model_exists context].freeze
+      # Passed to RubyLLM.chat.
+      BUILD_KEYS = %i[provider protocol assume_model_exists context].freeze
+      # Set on the built chat.
+      TUNING_KEYS = %i[thinking reasoning_effort max_output_tokens temperature].freeze
+      KEYS = (BUILD_KEYS + TUNING_KEYS).freeze
+      THINKING_KEYS = %i[effort budget display].freeze
 
       module_function
 
       # Returns a frozen copy of `options` with symbol keys. Unknown keys raise
-      # (a typo such as `protcol:` would silently pick the wrong API).
+      # (a typo such as `protcol:` would silently pick the wrong API), and so
+      # do tuning values of the wrong kind.
       def normalize(options)
         options = (options || {}).to_h.transform_keys(&:to_sym)
         unknown = options.keys - KEYS
@@ -33,17 +54,69 @@ module RubyLLM
           raise ArgumentError, "unknown chat option(s) #{unknown.inspect}; known: #{KEYS.inspect}"
         end
 
-        options.freeze
+        check_tuning!(options).freeze
+      end
+
+      def check_tuning!(options)
+        if options.key?(:thinking)
+          thinking = options[:thinking]
+          if thinking.is_a?(Hash)
+            thinking = thinking.transform_keys(&:to_sym)
+            unknown = thinking.keys - THINKING_KEYS
+            raise ArgumentError, "unknown thinking option(s) #{unknown.inspect}; known: #{THINKING_KEYS.inspect}" unless unknown.empty?
+            raise ArgumentError, "thinking options cannot be nil" if thinking.value?(nil)
+
+            options[:thinking] = thinking.freeze
+          elsif thinking != true && thinking != false
+            raise ArgumentError, "thinking: must be true, false or a Hash of #{THINKING_KEYS.inspect}"
+          end
+        end
+        if options.key?(:reasoning_effort)
+          effort = options[:reasoning_effort]
+          raise ArgumentError, "reasoning_effort: must be a Symbol or String" unless effort.is_a?(Symbol) || effort.is_a?(String)
+          raise ArgumentError, "reasoning_effort: cannot go with thinking: false" if options[:thinking] == false
+          if options[:thinking].is_a?(Hash) && options[:thinking].key?(:effort)
+            raise ArgumentError, "give the effort once: reasoning_effort: or thinking: {effort:}"
+          end
+        end
+        if options.key?(:max_output_tokens)
+          max = options[:max_output_tokens]
+          raise ArgumentError, "max_output_tokens: must be a positive Integer" unless max.is_a?(Integer) && max.positive?
+        end
+        if options.key?(:temperature) && !options[:temperature].is_a?(Numeric)
+          raise ArgumentError, "temperature: must be a Numeric"
+        end
+        options
       end
 
       # RubyLLM.chat (or context.chat) with the options passed through.
       # With a required protocol, the options are checked BEFORE the chat is
       # built and the built chat is checked after.
       def build(model, options = nil, role: "chat")
-        options = normalize(options).dup
+        options = normalize(options)
         check_option!(options[:protocol], role)
-        context = options.delete(:context)
-        check!((context || RubyLLM).chat(model: model, **options), role)
+        built = options.slice(*BUILD_KEYS)
+        context = built.delete(:context)
+        chat = (context || RubyLLM).chat(model: model, **built)
+        check!(tune(chat, options), role)
+      end
+
+      # Sets the tuning options (TUNING_KEYS) on a built chat. Returns it.
+      def tune(chat, options)
+        thinking = options[:thinking]
+        if options.key?(:reasoning_effort)
+          thinking = (thinking.is_a?(Hash) ? thinking : {}).merge(effort: options[:reasoning_effort])
+        end
+        chat = if thinking.is_a?(Hash)
+          chat.with_thinking(**thinking)
+        elsif !thinking.nil?
+          chat.with_thinking(thinking)
+        else
+          chat
+        end
+        chat = chat.with_max_output_tokens(options[:max_output_tokens]) if options.key?(:max_output_tokens)
+        chat = chat.with_temperature(options[:temperature]) if options.key?(:temperature)
+        chat
       end
 
       # Raises ProtocolError when a protocol is required and `protocol` is
